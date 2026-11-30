@@ -8,7 +8,7 @@
         <meta http-equiv="Expires" content="0">
         <script>
             /* >>> CAMBIA ESTE VALOR EN CADA ACTUALIZACIÓN que subas (ej. BETA.V1.3). <<< */
-            const APP_VERSION = 'BETA.V.1.2';
+            const APP_VERSION = 'BETA.V.1.3';
         </script>
         <title>Reporte de Vacantes</title>
         <script src="https://cdn.tailwindcss.com"></script>
@@ -465,6 +465,7 @@
                 view: 'vacantes',   // 'vacantes' | 'dashboard'
                 dashboardFiltros: [],   // [{ campo, valor }] — selección múltiple al hacer clic en las gráficas: mismo campo = O (varios valores), campos distintos = Y
                 dashboardCampoSeries: null,   // campo con 2+ valores elegidos: el resto de las gráficas lo muestra "por separado" (una serie por valor)
+                dashboardBarra: null,   // 'nuevas' | 'cubiertas' | 'canceladas' | null — barra de la tendencia seleccionada (filtra todo el dashboard)
                 dashboardMetricaTendencia: 'nuevas',   // 'nuevas' | 'cubiertas' | 'canceladas' — métrica de la tendencia cuando hay series por valor
                 dashboardPeriodo: 'mes',   // 'semana' | 'quincena' | 'mes' — granularidad de las gráficas de tendencia del dashboard
                 dashboardPeriodoSel: null,   // clave del periodo específico elegido (ej. '2026-09', '2026-W38', '2026-09-Q1'); null = todos los periodos
@@ -1384,14 +1385,20 @@
             };
 
             // Quita toda la selección del dashboard.
+            window.filtrarPorBarraTendencia = function(metrica) {
+                if (!['nuevas', 'cubiertas', 'canceladas'].includes(metrica)) return;
+                state.dashboardBarra = state.dashboardBarra === metrica ? null : metrica;
+                render();
+            };
             window.quitarFiltroDashboard = function() {
                 state.dashboardFiltros = [];
                 state.dashboardCampoSeries = null;
+                state.dashboardBarra = null;
                 render();
             };
 
             // Métrica que se dibuja en la tendencia cuando hay una serie por valor seleccionado.
-            const NOMBRES_METRICA = { nuevas: 'Nuevas', cubiertas: 'Cubiertas', canceladas: 'Canceladas' };
+            const NOMBRES_METRICA = { nuevas: 'Vacantes cargadas', cubiertas: 'Vacantes cubiertas', canceladas: 'Vacantes canceladas' };
             window.cambiarMetricaTendencia = function(metrica) {
                 if (!NOMBRES_METRICA[metrica]) return;
                 state.dashboardMetricaTendencia = metrica;
@@ -1441,9 +1448,11 @@
             function clavesPeriodosDisponibles(vacantes, periodo) {
                 const set = new Set();
                 vacantes.forEach(v => {
-                    if (!v.fechaSolicitud) return;
-                    const clave = claveDePeriodo(String(v.fechaSolicitud).split('T')[0], periodo);
-                    if (clave) set.add(clave);
+                    [v.fechaSolicitud, v.estatusVacante === 'CUBIERTA' ? v.fechaCubierta : ''].forEach(f => {
+                        if (!f) return;
+                        const clave = claveDePeriodo(String(f).split('T')[0], periodo);
+                        if (clave) set.add(clave);
+                    });
                 });
                 return Array.from(set).sort().reverse();
             }
@@ -1451,12 +1460,31 @@
             // Si hay un periodo específico elegido, deja solo las vacantes cuya
             // fecha de solicitud cae dentro de ese periodo.
             function aplicarFiltroPeriodoDashboard(lista) {
+                // Barra seleccionada en la tendencia: Cubiertas se filtra por Fecha Real Cubierta (AO).
+                if (state.dashboardBarra === 'cubiertas') return cubiertasDelPeriodoDashboard(lista);
                 const sel = state.dashboardPeriodoSel;
-                if (!sel) return lista;
+                const periodo = state.dashboardPeriodo || 'mes';
+                let resultado = lista;
+                if (sel) {
+                    resultado = lista.filter(v => {
+                        if (!v.fechaSolicitud) return false;
+                        return claveDePeriodo(String(v.fechaSolicitud).split('T')[0], periodo) === sel;
+                    });
+                }
+                if (state.dashboardBarra === 'canceladas') resultado = resultado.filter(v => v.estatusVacante === 'CANCELADA');
+                return resultado;
+            }
+
+            // CUBIERTAS del periodo elegido: estatus CUBIERTA (columna O) con Fecha Real Cubierta (AO)
+            // dentro del periodo. Es el mismo criterio del Sheet (filas con AO), y de aquí salen
+            // también la Fuente de Ingreso (AP), la dona de reapertura y el KPI de cubiertas.
+            function cubiertasDelPeriodoDashboard(lista) {
+                const sel = state.dashboardPeriodoSel;
                 const periodo = state.dashboardPeriodo || 'mes';
                 return lista.filter(v => {
-                    if (!v.fechaSolicitud) return false;
-                    return claveDePeriodo(String(v.fechaSolicitud).split('T')[0], periodo) === sel;
+                    if (v.estatusVacante !== 'CUBIERTA' || !v.fechaCubierta) return false;
+                    if (!sel) return true;
+                    return claveDePeriodo(String(v.fechaCubierta).split('T')[0], periodo) === sel;
                 });
             }
 
@@ -1526,10 +1554,11 @@
             // Arma todo el HTML del dashboard (tarjetas de % + contenedores <canvas>).
             // Los <canvas> se llenan después, en dibujarGraficasDashboard(), una vez
             // que el HTML ya está insertado en el DOM.
-            function renderDashboardHTML(vacantes) {
+            function renderDashboardHTML(vacantes, baseSinPeriodo = vacantes) {
                 const total = vacantes.length;
                 const pct = (n) => total ? Math.round((n / total) * 100) : 0;
-                const nCubiertas = vacantes.filter(v => v.estatusVacante === 'CUBIERTA').length;
+                const vacantesCubiertasPeriodo = cubiertasDelPeriodoDashboard(baseSinPeriodo);
+                const nCubiertas = vacantesCubiertasPeriodo.length;
                 const nVigentes = vacantes.filter(v => ESTATUS_CUENTAN_PARA_VENCIMIENTO.includes(v.estatusVacante)).length;
                 const nCanceladas = vacantes.filter(v => v.estatusVacante === 'CANCELADA').length;
                 const nReaperturas = vacantes.filter(v => ESTATUS_DE_REAPERTURA.includes(v.estatusVacante)).length;
@@ -1539,7 +1568,7 @@
                 const nReaperturasHistorico = vacantesReabiertasHistorico.length;
                 const nReaperturasCubiertas = vacantesReabiertasHistorico.filter(v => estatusDeLaReapertura(v) === 'CUBIERTA').length;
                 const pctReaperturasCubiertas = nReaperturasHistorico ? Math.round((nReaperturasCubiertas / nReaperturasHistorico) * 100) : 0;
-                const diasCobertura = promedioDiasCobertura(vacantes);
+                const diasCobertura = promedioDiasCobertura(vacantesCubiertasPeriodo);
                 const isLight = state.theme === 'light';
                 const tarjeta = isLight ? 'bg-white border-gray-200' : 'bg-[#1a1a1a] border-gray-800';
                 const cont = isLight ? 'bg-white border-gray-200' : 'bg-[#1a1a1a] border-gray-800';
@@ -1622,7 +1651,7 @@
                 const metricaActual = state.dashboardMetricaTendencia || 'nuevas';
                 const tituloTendencia = hayComparacion
                     ? `Tendencia (${NOMBRES_PERIODO[periodoActual]}): ${NOMBRES_METRICA[metricaActual]} por ${NOMBRES_CAMPO_DASHBOARD[state.dashboardCampoSeries] || state.dashboardCampoSeries}`
-                    : `Tendencia (${NOMBRES_PERIODO[periodoActual]}): Nuevas vs Cubiertas vs Canceladas`;
+                    : `Tendencia (${NOMBRES_PERIODO[periodoActual]}): Vacantes cargadas vs cubiertas vs canceladas`;
                 const selectorMetrica = hayComparacion ? `
                     <div class="flex rounded-lg overflow-hidden border no-imprimir ${isLight ? 'border-gray-300' : 'border-gray-700'}">
                         ${Object.keys(NOMBRES_METRICA).map(m => `
@@ -1646,7 +1675,7 @@
                     ${total === 0 ? `<div class="mb-4 rounded-lg border p-3 text-sm ${isLight ? 'bg-gray-50 border-gray-200 text-gray-600' : 'bg-[#1a1a1a] border-gray-800 text-gray-400'}">No hay vacantes para el periodo / filtros seleccionados.</div>` : ''}
                     <div class="mb-6 grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-4">
                         ${kpi('Total de Vacantes', total)}
-                        ${kpi('% Cubiertas', `${pct(nCubiertas)}%`, `${nCubiertas} vacantes`)}
+                        ${kpi('Vacantes cubiertas', `${nCubiertas}`, `${pct(nCubiertas)}% vs. cargadas del periodo`)}
                         ${kpi('% Vigentes', `${pct(nVigentes)}%`, `${nVigentes} vacantes`)}
                         ${kpi('% Canceladas', `${pct(nCanceladas)}%`, `${nCanceladas} vacantes`)}
                         ${kpi('% Reaperturas', `${pct(nReaperturas)}%`, `${nReaperturas} vacantes`)}
@@ -1658,6 +1687,11 @@
                         <div class="${cont} p-4 rounded-lg shadow-lg border">
                             <div class="flex flex-wrap items-center justify-between gap-3 mb-3">
                                 <p class="text-white font-semibold">${tituloTendencia}</p>
+                                ${(!hayComparacion && state.dashboardBarra) ? `
+                                    <span class="px-3 py-1 rounded-full text-white text-sm flex items-center gap-2 bg-blue-600">
+                                        Filtrando: ${NOMBRES_METRICA[state.dashboardBarra]}
+                                        <button type="button" onclick="filtrarPorBarraTendencia('${state.dashboardBarra}')" class="hover:text-gray-200 no-imprimir" title="Quitar">✕</button>
+                                    </span>` : (!hayComparacion ? `<span class="text-xs text-gray-500 no-imprimir">Haz clic en una barra para filtrar todo el dashboard</span>` : '')}
                                 ${selectorMetrica}
                             </div>
                             <div style="height:300px;overflow:auto" class="grafica-scroll"><div style="height:100%;min-height:100%"><canvas id="chartTendencia"></canvas></div></div>
@@ -2003,18 +2037,18 @@
                 const enSeriesTendencia = seriesTendencia.length > 1;
                 const metrica = state.dashboardMetricaTendencia || 'nuevas';
                 const agruparMetrica = (lista, m) => {
-                    // Cubiertas y Canceladas se agrupan por fecha de SOLICITUD (igual que Nuevas y la dona de estatus),
-                    // para que los totales del periodo coincidan entre la tendencia y las demás gráficas.
-                    if (m === 'cubiertas') return agruparPorPeriodo(lista.filter(v => v.estatusVacante === 'CUBIERTA'), 'fechaSolicitud', periodo);
+                    // Cubiertas: estatus CUBIERTA (col. O) agrupadas por Fecha Real Cubierta (col. AO).
+                    // Nuevas y Canceladas se siguen agrupando por fecha de solicitud.
+                    if (m === 'cubiertas') return agruparPorPeriodo(lista.filter(v => v.estatusVacante === 'CUBIERTA'), 'fechaCubierta', periodo);
                     if (m === 'canceladas') return agruparPorPeriodo(lista.filter(v => v.estatusVacante === 'CANCELADA'), 'fechaSolicitud', periodo);
                     return agruparPorPeriodo(lista, 'fechaSolicitud', periodo);
                 };
                 const lineas = enSeriesTendencia
                     ? seriesTendencia.map(sr => ({ nombre: sr.nombre, color: sr.color, mapa: agruparMetrica(sr.vacantes, metrica) }))
                     : [
-                        { nombre: 'Nuevas', color: PALETA_GRAFICAS[0], mapa: agruparMetrica(listaTendencia, 'nuevas') },
-                        { nombre: 'Cubiertas', color: PALETA_GRAFICAS[1], mapa: agruparMetrica(listaTendencia, 'cubiertas') },
-                        { nombre: 'Canceladas', color: PALETA_GRAFICAS[3], mapa: agruparMetrica(listaTendencia, 'canceladas') }
+                        { nombre: 'Vacantes cargadas', color: PALETA_GRAFICAS[0], mapa: agruparMetrica(listaTendencia, 'nuevas') },
+                        { nombre: 'Vacantes cubiertas', color: PALETA_GRAFICAS[1], mapa: agruparMetrica(listaTendencia, 'cubiertas') },
+                        { nombre: 'Vacantes canceladas', color: PALETA_GRAFICAS[3], mapa: agruparMetrica(listaTendencia, 'canceladas') }
                     ];
                 // Si hay un periodo específico elegido, la tendencia muestra SOLO ese periodo;
                 // si no, muestra toda la línea de tiempo.
@@ -2045,7 +2079,9 @@
                                 label: l.nombre,
                                 data: clavesPeriodos.map(k => l.mapa[k] || 0),
                                 borderColor: l.color,
-                                backgroundColor: soloUnPeriodo ? l.color + 'CC' : l.color + '33',
+                                backgroundColor: (soloUnPeriodo ? l.color + 'CC' : l.color + '33'),
+                                ...(!enSeriesTendencia && state.dashboardBarra && ['nuevas', 'cubiertas', 'canceladas'][lineas.indexOf(l)] !== state.dashboardBarra
+                                    ? { backgroundColor: l.color + '33', borderColor: l.color + '55' } : {}),
                                 borderWidth: soloUnPeriodo ? 1 : 3,
                                 tension: 0.3,
                                 fill: !enSeriesTendencia,
@@ -2053,11 +2089,22 @@
                                 datalabels: dlTendencia(l.color)
                             }))
                         },
-                        options: (enSeriesTendencia && !soloUnPeriodo)
-                            ? { ...opcionesBaseChart(), interaction: { mode: 'index', intersect: false } }
-                            : opcionesBaseChart()
-                        // Nota: la tendencia es por periodo de tiempo, no por categoría, así
-                        // que no tiene filtro por clic (no hay un solo "valor" que filtrar).
+                        options: (() => {
+                            const opc = (enSeriesTendencia && !soloUnPeriodo)
+                                ? { ...opcionesBaseChart(), interaction: { mode: 'index', intersect: false } }
+                                : opcionesBaseChart();
+                            // Clic en una barra/punto = filtrar todo el dashboard por Nuevas, Cubiertas o Canceladas
+                            // (otro clic en la misma lo quita). Solo cuando no hay comparación por series.
+                            if (!enSeriesTendencia) {
+                                opc.onClick = (evento, elementos) => {
+                                    if (!elementos.length) return;
+                                    const m = ['nuevas', 'cubiertas', 'canceladas'][elementos[0].datasetIndex];
+                                    if (m) window.filtrarPorBarraTendencia(m);
+                                };
+                                opc.onHover = (e, els) => { e.native.target.style.cursor = els.length ? 'pointer' : 'default'; };
+                            }
+                            return opc;
+                        })()
                     });
                 }
 
@@ -2068,7 +2115,9 @@
                     { clave: 'prioridad', canvasId: 'chartPrioridad', campo: 'prioridadEfectiva', n: 9999, tipo: 'dona' },
                     { clave: 'viatica', canvasId: 'chartViatica', campo: 'viatica', n: 9999, tipo: 'dona' },
                     { clave: 'referida', canvasId: 'chartReferida', campo: 'vacanteReferida', n: 9999, tipo: 'dona' },
-                    { clave: 'fuenteIngreso', canvasId: 'chartFuenteIngreso', campo: 'fuenteIngreso', n: 9999, tipo: 'barra', color: P[6] },
+                    { clave: 'fuenteIngreso', canvasId: 'chartFuenteIngreso', campo: 'fuenteIngreso', n: 9999, tipo: 'barra', color: P[6],
+                      vacio: 'No hay vacantes cubiertas con Fuente de Ingreso para los filtros actuales.',
+                      filtrarLista: lista => lista.filter(v => v.estatusVacante === 'CUBIERTA') },
                     { clave: 'estadoGeografico', canvasId: 'chartCiudad', campo: 'estadoGeografico', n: 9999, tipo: 'barra', color: P[0] },
                     { clave: 'cliente', canvasId: 'chartCliente', campo: 'cliente', n: 9999, tipo: 'barra', color: P[1] },
                     { clave: 'tienda', canvasId: 'chartTienda', campo: 'sucursal', n: 9999, tipo: 'barra', color: P[4] },
@@ -2084,7 +2133,8 @@
                       vacio: 'No hay vacantes cubiertas para los filtros actuales.',
                       filtrarLista: lista => lista.filter(v => v.estatusVacante === 'CUBIERTA') }
                 ];
-                graficas.forEach(cfg => dibujarGraficaCategorica(cfg, basePeriodo));
+                const baseCubiertas = cubiertasDelPeriodoDashboard(baseSinPeriodo);
+                graficas.forEach(cfg => dibujarGraficaCategorica(cfg, ['fuenteIngreso', 'cubiertaPorReapertura'].includes(cfg.clave) ? baseCubiertas : basePeriodo));
 
                 dibujarMapaVacantes(basePeriodo);
             }
@@ -2805,7 +2855,7 @@
 
                     ${avisosHTML}
 
-                    ${state.view === 'dashboard' ? renderDashboardHTML(aplicarFiltroPeriodoDashboard(aplicarFiltroDashboard(baseFv))) : `
+                    ${state.view === 'dashboard' ? renderDashboardHTML(aplicarFiltroPeriodoDashboard(aplicarFiltroDashboard(baseFv)), aplicarFiltroDashboard(baseFv)) : `
                     <div class="mb-6 grid grid-cols-1 md:grid-cols-3 lg:grid-cols-5 gap-4">
                         <button type="button" onclick="filtrarPorTarjeta('total')" class="${claseTarjeta('total')}">
                             <p class="text-gray-400 text-sm">Total de Vacantes</p>
